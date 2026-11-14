@@ -1,0 +1,58 @@
+# Maintainer: Adalet Tekno
+pkgname=udfarama
+pkgver=2.0.1
+pkgrel=1
+pkgdesc='UYAP UDF belgelerinde hızlı içerik araması'
+arch=('any')
+url='https://github.com/adalettekno/UDFarama'
+license=('MIT')
+depends=('python>=3.10' 'python-gobject' 'gtk4' 'libadwaita' 'sqlite' 'xz' 'hicolor-icon-theme')
+checkdepends=('xorg-server-xvfb' 'xorg-xauth' 'dbus' 'ttf-dejavu')
+source=("UDFarama-${pkgver}.tar.gz::${url}/archive/refs/tags/${pkgver}.tar.gz")
+sha256sums=('36c2068ef9b45ff42231ce074a9fe79cdaa744042c4ea8243cf742c40b4c1fbf')
+
+check() {
+    cd "UDFarama-${pkgver}"
+    # Import failures must fail the build, rather than silently skip the UI test.
+    python -c 'import gi, sqlite3, lzma; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Gtk, Adw'
+    dbus-run-session -- xvfb-run -a python -m unittest discover -s tests -v
+}
+
+package() {
+    cd "UDFarama-${pkgver}"
+    local appid=com.adalettekno.UDFarama
+    local file
+    while IFS= read -r -d '' file; do
+        install -Dm644 "$file" "${pkgdir}/usr/lib/udfarama/${file}"
+    done < <(find src/udfarama -type f -name '*.py' -print0)
+    install -Dm644 data/app-icons/hicolor/512x512/apps/udfarama.png \
+        "${pkgdir}/usr/share/icons/hicolor/512x512/apps/${appid}.png"
+    install -Dm644 "packaging/${appid}.metainfo.xml" \
+        "${pkgdir}/usr/share/metainfo/${appid}.metainfo.xml"
+    install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -dm755 "${pkgdir}/usr/bin" "${pkgdir}/usr/share/applications"
+    cat > "${pkgdir}/usr/bin/udfarama" <<'LAUNCHER'
+#!/usr/bin/python3 -I
+import os
+import sys
+os.environ["PYTHONPATH"] = "/usr/lib/udfarama/src"
+os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+sys.dont_write_bytecode = True
+sys.path.insert(0, "/usr/lib/udfarama/src")
+from udfarama.__main__ import main
+raise SystemExit(main())
+LAUNCHER
+    chmod 755 "${pkgdir}/usr/bin/udfarama"
+    cat > "${pkgdir}/usr/share/applications/${appid}.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=UDFarama
+Comment=UYAP Doküman Editörü dosyalarında içerik arama programı
+Exec=udfarama
+Icon=${appid}
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=true
+StartupWMClass=${appid}
+DESKTOP
+}

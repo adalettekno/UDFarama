@@ -8,8 +8,6 @@ permissions:
   contents: read
 jobs:
   test-and-package:
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -36,24 +34,60 @@ jobs:
         with:
           name: UDFarama-deb
           path: dist/*/UDFarama.deb
-      - name: Publish versioned GitHub release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  arch-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build, test, install and remove Arch package
+        run: docker run --rm -v "$PWD:/work" -w /work archlinux:base bash tools/test_arch.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: UDFarama-arch
+          path: dist/arch/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    needs: [test-and-package, arch-package]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: udfarama-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: UDFarama-*
+          path: artifacts
+      - name: Publish missing packages without replacing existing assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          version="$(awk -F '"' '/^__version__ = "/ { print $2 }' src/udfarama/__init__.py)"
-          arch="$(dpkg --print-architecture)"
-          test -n "$version"
-          package="dist/${arch}/UDFarama_${version}_${arch}.deb"
-          cp "dist/${arch}/UDFarama.deb" "$package"
-          if gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $version already exists. Published package remains unchanged."
-            exit 0
+          version="$(python3 -c 'from tools.build_deb import project_version; print(project_version())')"
+          mkdir release-assets
+          while IFS= read -r package; do
+            arch="$(dpkg-deb -f "$package" Architecture)"
+            cp "$package" "release-assets/UDFarama_${version}_${arch}.deb"
+          done < <(find artifacts/UDFarama-deb -name '*.deb')
+          cp artifacts/UDFarama-arch/*.pkg.tar.zst release-assets/
+          if ! gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$version" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "UDFarama $version" --latest \
+              --notes "Debian/Ubuntu/PikaOS için .deb; Arch Linux/CachyOS için .pkg.tar.zst. Kurulum: https://github.com/$GITHUB_REPOSITORY/blob/main/INSTALL.md"
+          else
+            # An existing version must still represent the exact application sources.
+            git fetch origin "refs/tags/$version:refs/tags/$version"
+            git diff --exit-code "$version" HEAD -- src data packaging/com.adalettekno.UDFarama.metainfo.xml LICENSE
           fi
-          gh release create "$version" "$package" \
-            --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
-            --title "UDFarama $version" \
-            --latest \
-            --notes "Klasör değişikliğinde tam yeniden indeksleme. Program açılışında mevcut kalıcı indeks kullanılır, canlı dosya takibi korunur."
+          assets="$(gh release view "$version" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for package in release-assets/*; do
+            if grep -Fxq "$(basename "$package")" <<< "$assets"; then
+              echo "Preserving published asset: $(basename "$package")"
+            else
+              gh release upload "$version" "$package" --repo "$GITHUB_REPOSITORY"
+            fi
+          done

@@ -11,3 +11,7 @@ dist/
 *.log
 .idea/
 .vscode/
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.tar.gz
+packaging/arch/*.pkg.tar.zst
